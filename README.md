@@ -1,0 +1,38 @@
+# CT organ auto-contouring
+
+Before a radiation treatment can be planned, every organ near the tumour (the "organs at risk") has to be outlined slice by slice on the patient's CT scan, so the dose plan can keep radiation away from them. Done by hand, this contouring takes a long time and varies from person to person, which is why auto-contouring models are now common in radiation oncology. This repo trains a 3D U-Net to outline one such organ, the spleen, on public abdominal CT scans. It then measures the outlines on scans the model never saw, using the same three numbers a clinic would check.
+
+## What it measures
+
+- **Dice**: the overlap between the predicted and the expert outline, from 0 (none) to 1 (perfect).
+- **HD95**: the 95th-percentile distance, in millimetres, between the two outlines' surfaces. It catches outlines that overlap well overall but have a wrong patch somewhere.
+- **Volume error**: how far off the predicted organ volume (mL) is.
+
+## How it works
+
+- **Data.** Medical Segmentation Decathlon Task 09 is 41 portal-venous CT scans with expert spleen labels. A fixed seed holds out 9 scans for the final test. Of the remaining 32, the last 4 are used only to pick the best epoch.
+- **Pre-processing.** Each scan is clipped to a soft-tissue window (-57 to 164 HU), cropped to the body, reoriented to a standard axis order, and resampled to 1.5 x 1.5 x 2.0 mm voxels, so one voxel is 4.5 mm³.
+- **Training.** Random 96³-voxel patches (half centred on the spleen, half not), small rotations and scaling, and a combined Dice + cross-entropy loss. Training uses mixed precision so it fits a 4 GB laptop GPU.
+- **Inference.** A sliding window covers the whole scan.
+
+## Run it
+
+```
+pip install -r requirements.txt        # install a CUDA build of torch first for GPU training
+pytest -q
+python contour.py --smoke              # 1 training scan, 2 epochs: checks the pipeline only, accuracy is meaningless
+python contour.py --epochs 200 --batch 1 --samples 2 --workers 0   # the run in RESULTS.md (4 GB GPU)
+python contour.py --epochs 300         # larger batch on a bigger GPU
+```
+
+The first run downloads the 1.5 GB dataset. A CI file is in `ci/github-actions.yml`. Copy it to `.github/workflows/` to enable it.
+
+## Results
+
+See [RESULTS.md](RESULTS.md).
+
+## Data
+
+Simpson et al., *A large annotated medical image dataset for the development and evaluation of segmentation algorithms* (2019), Medical Segmentation Decathlon, CC-BY-SA 4.0. It is downloaded at run time and not redistributed here. This is a research exercise, not a clinical tool.
+
+Built with AI pair-programming (Claude Code); I reviewed and ran it.

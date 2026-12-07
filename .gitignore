@@ -1,0 +1,9 @@
+data/
+out/
+.venv/
+__pycache__/
+*.pt
+*.tar
+spec.json
+.pytest_cache/
+full_run.log
