@@ -125,7 +125,7 @@ def main():
     ap.add_argument("--batch", type=int, default=2)
     ap.add_argument("--samples", type=int, default=4, help="random patches per scan per step")
     ap.add_argument("--cache", choices=["disk", "ram"], default="disk",
-                    help="where the pre-processed scans are kept: disk needs ~2 GB of RAM, ram needs ~12 GB")
+                    help="where the pre-processed scans are kept: disk keeps memory use low, ram is faster")
     ap.add_argument("--data", default="data")
     ap.add_argument("--out", default="out")
     a = ap.parse_args()

@@ -12,7 +12,7 @@ Before a radiation treatment can be planned, every organ near the tumour (the "o
 
 - **Data.** Medical Segmentation Decathlon Task 09 is 41 portal-venous CT scans with expert spleen labels. A fixed seed holds out 9 scans for the final test. Of the remaining 32, the last 4 are used only to pick the best epoch.
 - **Pre-processing.** Each scan is clipped to a soft-tissue window (-57 to 164 HU), cropped to the body, reoriented to a standard axis order, and resampled to 1.5 x 1.5 x 2.0 mm voxels, so one voxel is 4.5 mm³.
-- **Training.** Random 96³-voxel patches (half centred on the spleen, half not), small rotations and scaling, and a combined Dice + cross-entropy loss. Training uses mixed precision so it fits a 4 GB laptop GPU.
+- **Training.** Random 96³-voxel patches (half centred on the spleen, half not), small rotations and scaling, and a combined Dice + cross-entropy loss. Training uses mixed precision, so a small batch also fits a 4 GB laptop GPU.
 - **Inference.** A sliding window covers the whole scan.
 
 ## Run it
@@ -21,15 +21,24 @@ Before a radiation treatment can be planned, every organ near the tumour (the "o
 pip install -r requirements.txt        # install a CUDA build of torch first for GPU training
 pytest -q
 python contour.py --smoke              # 1 training scan, 2 epochs: checks the pipeline only, accuracy is meaningless
-python contour.py --epochs 200 --batch 1 --samples 2 --workers 0   # the run in RESULTS.md (4 GB GPU)
-python contour.py --epochs 300         # larger batch on a bigger GPU
+python contour.py --epochs 300 --cache ram --workers 8   # the run in RESULTS.md (24 GB GPU, 48 GB RAM)
+python contour.py --epochs 200 --batch 1 --samples 2 --workers 0   # fits a 4 GB laptop GPU, much slower
 ```
 
-The first run downloads the 1.5 GB dataset. A CI file is in `ci/github-actions.yml`. Copy it to `.github/workflows/` to enable it.
+The first run downloads the 1.5 GB dataset. Pre-processing each scan is slow, so it is done once and kept: on disk by default (`--cache disk`, which keeps memory use low) or in memory with `--cache ram` (faster, but every resampled scan has to fit in RAM at once; a 16 GB laptop ran out). A CI file is in `ci/github-actions.yml`. Copy it to `.github/workflows/` to enable it.
 
 ## Results
 
-See [RESULTS.md](RESULTS.md).
+On the 9 held-out scans, after 300 epochs on one RTX A5000 (25 minutes in total):
+
+| | |
+|---|---|
+| Mean Dice | 0.941 (worst scan 0.880) |
+| Median HD95 | 2.5 mm |
+| Median volume error | 3.3% |
+| Inference time | 0.1 s per scan |
+
+The weaker scans all outline the spleen too small, which is the direction that matters most for treatment planning. The per-scan table, the exact command and the limits are in [RESULTS.md](RESULTS.md).
 
 ## Data
 
