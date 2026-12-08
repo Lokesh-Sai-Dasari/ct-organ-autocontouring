@@ -22,7 +22,7 @@ import urllib.request
 
 import numpy as np
 import torch
-from monai.data import CacheDataset, DataLoader, decollate_batch
+from monai.data import CacheDataset, DataLoader, PersistentDataset, decollate_batch
 from monai.inferers import sliding_window_inference
 from monai.losses import DiceCELoss
 from monai.metrics import DiceMetric, HausdorffDistanceMetric
@@ -87,14 +87,15 @@ def build_model() -> UNet:
 
 
 @torch.no_grad()
-def evaluate(model, loader, roi, device) -> list[dict]:
+def evaluate(model, loader, files, roi, device) -> list[dict]:
     model.eval()
     post_pred, post_lab = AsDiscrete(argmax=True, to_onehot=2), AsDiscrete(to_onehot=2)
     dice = DiceMetric(include_background=False, reduction="none")
     hd95 = HausdorffDistanceMetric(include_background=False, percentile=95, reduction="none")
     voxel_ml = float(np.prod(SPACING)) / 1000.0
     rows = []
-    for batch in loader:
+    # the loader is unshuffled with batch size 1, so scan i in the loader is files[i]
+    for batch, item in zip(loader, files):
         img, lab = batch["image"].to(device), batch["label"].to(device)
         t = time.time()
         with torch.autocast(device.type, enabled=device.type == "cuda"):
@@ -105,7 +106,7 @@ def evaluate(model, loader, roi, device) -> list[dict]:
         d = dice(y_pred=pred, y=gt).item()
         h = hd95(y_pred=pred, y=gt, spacing=list(SPACING)).item()
         pv, gv = pred[0][1].sum().item() * voxel_ml, gt[0][1].sum().item() * voxel_ml
-        name = os.path.basename(batch["image"].meta["filename_or_obj"][0]).split(".")[0]
+        name = os.path.basename(item["image"]).split(".")[0]
         rows.append({"case": name, "dice": d, "hd95_mm": h, "pred_ml": pv, "true_ml": gv,
                      "seconds": secs})
         dice.reset(); hd95.reset()
@@ -123,6 +124,8 @@ def main():
     ap.add_argument("--workers", type=int, default=4)
     ap.add_argument("--batch", type=int, default=2)
     ap.add_argument("--samples", type=int, default=4, help="random patches per scan per step")
+    ap.add_argument("--cache", choices=["disk", "ram"], default="disk",
+                    help="where the pre-processed scans are kept: disk needs ~2 GB of RAM, ram needs ~12 GB")
     ap.add_argument("--data", default="data")
     ap.add_argument("--out", default="out")
     a = ap.parse_args()
@@ -138,9 +141,17 @@ def main():
     fit_files, val_files = train_files[:-4] or train_files, train_files[-4:]
     print(f"{len(fit_files)} train, {len(val_files)} val, {len(test_files)} held-out test scans", flush=True)
 
-    fit_ds = CacheDataset(fit_files, transforms(a.roi, True, a.samples), cache_rate=1.0, num_workers=a.workers)
-    val_ds = CacheDataset(val_files, transforms(a.roi, False), cache_rate=1.0, num_workers=a.workers)
-    test_ds = CacheDataset(test_files, transforms(a.roi, False), cache_rate=1.0, num_workers=a.workers)
+    # Pre-processing (load, window, crop, resample) is the slow, deterministic part, so it is done
+    # once per scan and kept. On disk it costs almost no RAM; in RAM it is faster but all 41
+    # resampled scans have to fit at once.
+    def dataset(items, tf):
+        if a.cache == "ram":
+            return CacheDataset(items, tf, cache_rate=1.0, num_workers=a.workers)
+        return PersistentDataset(items, tf, cache_dir=os.path.join(a.data, f"cache_roi{a.roi}"))
+
+    fit_ds = dataset(fit_files, transforms(a.roi, True, a.samples))
+    val_ds = dataset(val_files, transforms(a.roi, False))
+    test_ds = dataset(test_files, transforms(a.roi, False))
     fit_dl = DataLoader(fit_ds, batch_size=a.batch, shuffle=True, num_workers=a.workers)
     val_dl, test_dl = DataLoader(val_ds, batch_size=1), DataLoader(test_ds, batch_size=1)
 
@@ -164,7 +175,7 @@ def main():
         sched.step()
         entry = {"epoch": ep, "loss": total / len(fit_dl)}
         if ep % a.val_every == 0 or ep == a.epochs:
-            vd = float(np.mean([r["dice"] for r in evaluate(model, val_dl, a.roi, device)]))
+            vd = float(np.mean([r["dice"] for r in evaluate(model, val_dl, val_files, a.roi, device)]))
             entry["val_dice"] = vd
             if vd > best:
                 best = vd
@@ -173,7 +184,7 @@ def main():
         print(json.dumps(entry), flush=True)
 
     model.load_state_dict(torch.load(ckpt, map_location=device))
-    rows = evaluate(model, test_dl, a.roi, device)
+    rows = evaluate(model, test_dl, test_files, a.roi, device)
     dice = np.array([r["dice"] for r in rows])
     hd = np.array([r["hd95_mm"] for r in rows])
     vol_err = np.array([abs(r["pred_ml"] - r["true_ml"]) / r["true_ml"] for r in rows])
